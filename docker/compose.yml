@@ -1,0 +1,53 @@
+# Local-dev compose. Two profiles: `cpu` and `gpu` (host driver required).
+#
+#   docker compose --profile cpu run --rm doc2md-cpu convert /data/in/sample.docx -o /data/out
+#   docker compose --profile gpu run --rm doc2md-gpu convert /data/in/scan.pdf -o /data/out --engine mineru
+
+services:
+  doc2md-cpu:
+    profiles: [cpu]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.cpu
+    image: doc2md:cpu
+    volumes:
+      - ./inputs:/data/in
+      - ./outputs:/data/out
+    environment:
+      - DOC2MD_LOG_LEVEL=INFO
+    healthcheck:
+      test: ["CMD", "doc2md", "engines"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  doc2md-gpu:
+    profiles: [gpu]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gpu
+    image: doc2md:gpu
+    volumes:
+      - ./inputs:/data/in
+      - ./outputs:/data/out
+      - mineru-models:/home/doc2md/.cache/mineru
+      - hf-cache:/home/doc2md/.cache/huggingface
+    environment:
+      - DOC2MD_LOG_LEVEL=INFO
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "doc2md", "engines"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  mineru-models:
+  hf-cache:

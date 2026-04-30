@@ -1,0 +1,24 @@
+# Dev compose: API with bind-mounted source + auto-reload, no nginx.
+#
+#   docker compose -f docker/api/compose.dev.yml up
+
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: docker/api/Dockerfile.api
+    image: doc2md:api-dev
+    ports:
+      - "8000:8000"
+    environment:
+      DOC2MD_API_WORKDIR: /var/lib/doc2md
+      DOC2MD_API_MAX_SYNC_UPLOAD_BYTES: 10485760
+      DOC2MD_API_MAX_ASYNC_UPLOAD_BYTES: 524288000
+    volumes:
+      # Bind-mount source so editing src/ triggers --reload without rebuild.
+      - ../../src:/app/src:ro
+      - api-workdir:/var/lib/doc2md
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000", "--reload", "--workers", "1"]
+
+volumes:
+  api-workdir:

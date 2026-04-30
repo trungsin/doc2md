@@ -1,0 +1,74 @@
+# doc2md REST API image — extends the CPU base + the `api` extra.
+#
+# Two-stage build keeps the runtime layer small (no build toolchain).
+# Health probe uses the in-tree /v1/health endpoint, not a separate curl,
+# so we don't pull an extra HTTP client into the image.
+#
+# Build: docker build -f docker/api/Dockerfile.api -t doc2md:api .
+# Run:   docker run --rm -p 8000:8000 doc2md:api
+
+ARG PYTHON_VERSION=3.11
+
+FROM python:${PYTHON_VERSION}-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libmagic1 \
+        poppler-utils \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
+
+WORKDIR /app
+COPY pyproject.toml uv.lock* README.md ./
+COPY src ./src
+
+# `engines` for conversion + `api` for FastAPI/uvicorn. GPU/MinerU stay opt-in
+# via a separate image variant (Dockerfile.api.gpu, future).
+RUN uv sync --frozen --no-dev --extra engines --extra api \
+    || uv sync --no-dev --extra engines --extra api
+
+FROM python:${PYTHON_VERSION}-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}" \
+    DOC2MD_API_WORKDIR=/var/lib/doc2md
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libmagic1 \
+        poppler-utils \
+        ca-certificates \
+        tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -r doc2md \
+    && useradd -r -g doc2md -m -d /home/doc2md doc2md \
+    && mkdir -p /var/lib/doc2md \
+    && chown doc2md:doc2md /var/lib/doc2md \
+    && chmod 0700 /var/lib/doc2md
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /app /app
+
+WORKDIR /app
+USER doc2md
+EXPOSE 8000
+
+# Single-worker default — the in-memory JobStore is process-local. Operators
+# must keep --workers=1 until a shared (Redis) JobStore is wired in. See
+# `serve_cmd.py` and `docs/deployment-guide.md`.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+    CMD python -c "import urllib.request,sys; \
+sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status == 200 else 1)" \
+    || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "doc2md"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

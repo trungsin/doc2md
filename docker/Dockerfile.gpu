@@ -1,0 +1,97 @@
+# doc2md GPU image — CUDA 12.4 + full engine set + pre-cached models.
+#
+# Build: docker build -f docker/Dockerfile.gpu -t doc2md:gpu .
+# Run:   docker run --rm --gpus all \
+#               -v $PWD/inputs:/data/in -v $PWD/outputs:/data/out \
+#               doc2md:gpu convert /data/in/scan.pdf -o /data/out --engine mineru
+
+ARG CUDA_VERSION=12.4.1
+ARG PYTHON_VERSION=3.11
+
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        software-properties-common \
+        ca-certificates \
+    && add-apt-repository ppa:deadsnakes/ppa \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python${PYTHON_VERSION} \
+        python${PYTHON_VERSION}-venv \
+        python${PYTHON_VERSION}-dev \
+        libmagic1 \
+        poppler-utils \
+        build-essential \
+        git \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/python${PYTHON_VERSION} /usr/local/bin/python3 \
+    && ln -sf /usr/bin/python${PYTHON_VERSION} /usr/local/bin/python
+
+COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
+
+WORKDIR /app
+COPY pyproject.toml uv.lock* README.md ./
+COPY src ./src
+
+RUN uv sync --frozen --no-dev --extra engines --extra gpu --extra mineru \
+    || uv sync --no-dev --extra engines --extra gpu --extra mineru
+
+# Pre-cache Docling models so first invocation is fast.
+# MinerU weights are multi-GB and not bundled here — runtime lazy-download
+# via the named volume is the supported path. Cache dirs are pre-created so
+# the runtime-stage COPY never fails on a missing path.
+ENV PATH="/opt/venv/bin:${PATH}"
+RUN mkdir -p /root/.cache/huggingface /root/.cache/mineru \
+    && python -c "from doc2md.api_lib import ensure_default_engines_registered; ensure_default_engines_registered()" 2>&1 \
+    && (python -c "from docling.document_converter import DocumentConverter; DocumentConverter()" 2>&1 || echo "[warn] Docling warmup skipped — weights will lazy-load at runtime")
+
+FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}"
+
+ARG PYTHON_VERSION=3.11
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        software-properties-common \
+        ca-certificates \
+    && add-apt-repository ppa:deadsnakes/ppa \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python${PYTHON_VERSION} \
+        python${PYTHON_VERSION}-venv \
+        libmagic1 \
+        poppler-utils \
+        tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/python${PYTHON_VERSION} /usr/local/bin/python3 \
+    && ln -sf /usr/bin/python${PYTHON_VERSION} /usr/local/bin/python \
+    && groupadd -r doc2md \
+    && useradd -r -g doc2md -m -d /home/doc2md doc2md
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /app /app
+COPY --from=builder /root/.cache/huggingface /home/doc2md/.cache/huggingface
+COPY --from=builder /root/.cache/mineru /home/doc2md/.cache/mineru
+
+WORKDIR /data
+RUN mkdir -p /data/in /data/out \
+    && chown -R doc2md:doc2md /data /home/doc2md
+
+USER doc2md
+
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
+    CMD doc2md engines >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "doc2md"]
+CMD ["--help"]

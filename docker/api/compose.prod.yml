@@ -1,0 +1,68 @@
+# Production-flavored compose for the doc2md REST API.
+#
+# Single API replica behind nginx (TLS termination, upload buffering, rate
+# limiting). No Redis: the bundled InMemoryJobStore is process-local, so
+# horizontal scaling needs a shared JobStore impl that is intentionally
+# scoped out of v1.0. See docs/deployment-guide.md → "Scaling beyond one
+# instance".
+#
+#   cp docker/api/.env.example docker/api/.env
+#   docker compose -f docker/api/compose.prod.yml --env-file docker/api/.env up -d
+
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: docker/api/Dockerfile.api
+    image: doc2md:api
+    restart: unless-stopped
+    # Default Compose grace is 10s — too short for a 30s SYNC_TIMEOUT_SECONDS.
+    # 45s lets in-flight sync requests drain before SIGKILL.
+    stop_grace_period: 45s
+    expose:
+      - "8000"
+    environment:
+      DOC2MD_API_WORKDIR: /var/lib/doc2md
+      DOC2MD_API_API_KEY: ${DOC2MD_API_KEY:-}
+      DOC2MD_API_MAX_SYNC_UPLOAD_BYTES: ${DOC2MD_API_MAX_SYNC_UPLOAD_BYTES:-10485760}
+      DOC2MD_API_MAX_ASYNC_UPLOAD_BYTES: ${DOC2MD_API_MAX_ASYNC_UPLOAD_BYTES:-524288000}
+      DOC2MD_API_SYNC_TIMEOUT_SECONDS: ${DOC2MD_API_SYNC_TIMEOUT_SECONDS:-30}
+      DOC2MD_API_JOB_TTL_SECONDS: ${DOC2MD_API_JOB_TTL_SECONDS:-86400}
+      DOC2MD_API_CLEANUP_INTERVAL_SECONDS: ${DOC2MD_API_CLEANUP_INTERVAL_SECONDS:-300}
+    volumes:
+      # Persisted so a restart doesn't drop in-flight async results.
+      - api-workdir:/var/lib/doc2md
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # Hard cap memory so a runaway conversion can't OOM the host.
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEM_LIMIT:-2g}
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # Mount your TLS material here; uncomment in production:
+      # - ./tls/fullchain.pem:/etc/nginx/tls/fullchain.pem:ro
+      # - ./tls/privkey.pem:/etc/nginx/tls/privkey.pem:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  api-workdir:
