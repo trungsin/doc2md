@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tooling caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# doc2md runtime
+output/
+/tmp/
+.env
+.env.local
+
+# Model caches (Docling/MinerU pull large weights)
+.cache/
+~/.cache/docling/
+~/.cache/mineru/
+
+# Generated artifacts
+repomix-output.xml
+release-manifest.json
