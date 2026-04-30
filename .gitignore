@@ -46,3 +46,4 @@ output/
 # Generated artifacts
 repomix-output.xml
 release-manifest.json
+.claude/hooks/.logs/
